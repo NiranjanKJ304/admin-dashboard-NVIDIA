@@ -1,0 +1,28 @@
+services:
+  workspace-image:
+    image: ${SPARK_WORKSPACE_IMAGE:-campus-gpu-lab/workspace-spark:latest}
+    build:
+      context: ./workspaces/gpu-notebook
+      dockerfile: Dockerfile
+      args:
+        BASE_IMAGE: ${SPARK_BASE_IMAGE:-nvcr.io/nvidia/pytorch:25.11-py3}
+    entrypoint: []
+    command: ["/bin/sh", "-c", "exit 0"]
+    restart: "no"
+
+  backend:
+    environment:
+      GPU_MODE: SPARK
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [utility]
+
+  jupyterhub:
+    environment:
+      GPU_MODE: SPARK

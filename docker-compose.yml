@@ -1,0 +1,195 @@
+networks:
+  internal:
+    name: ${DOCKER_NETWORK_NAME:-campus-gpu-lab_internal}
+    driver: bridge
+
+volumes:
+  postgres_data:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-campus_pg_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_APP_DB:-campus_gpu_lab}
+      POSTGRES_APP_DB: ${POSTGRES_APP_DB:-campus_gpu_lab}
+      POSTGRES_KEYCLOAK_DB: ${POSTGRES_KEYCLOAK_DB:-keycloak}
+      POSTGRES_JUPYTERHUB_DB: ${POSTGRES_JUPYTERHUB_DB:-jupyterhub}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init-databases.sh:/docker-entrypoint-initdb.d/01-init-databases.sh:ro
+    expose:
+      - "5432"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-campus_pg_admin} -d ${POSTGRES_APP_DB:-campus_gpu_lab}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.7
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_KEYCLOAK_DB:-keycloak}
+      KC_DB_USERNAME: ${POSTGRES_USER:-campus_pg_admin}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-kc-bootstrap-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-CHANGE_ME_KEYCLOAK_ADMIN_PASSWORD}
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME: ${PUBLIC_BASE_URL:-http://localhost:8080}/auth
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-campus-gpu-lab}
+      KEYCLOAK_SPA_CLIENT_ID: ${KEYCLOAK_SPA_CLIENT_ID:-campus-web}
+      KEYCLOAK_JUPYTERHUB_CLIENT_ID: ${KEYCLOAK_JUPYTERHUB_CLIENT_ID:-jupyterhub}
+      KEYCLOAK_JUPYTERHUB_CLIENT_SECRET: ${KEYCLOAK_JUPYTERHUB_CLIENT_SECRET:-CHANGE_ME_JH_OIDC_SECRET}
+      KEYCLOAK_BACKEND_CLIENT_ID: ${KEYCLOAK_BACKEND_CLIENT_ID:-campus-backend}
+      KEYCLOAK_BACKEND_CLIENT_SECRET: ${KEYCLOAK_BACKEND_CLIENT_SECRET:-CHANGE_ME_BACKEND_OIDC_SECRET}
+    volumes:
+      - ./keycloak/entrypoint.sh:/opt/campus/entrypoint.sh:ro
+      - ./keycloak/realm-export.json.tpl:/opt/campus/realm-export.json.tpl:ro
+    entrypoint: ["/bin/bash", "/opt/campus/entrypoint.sh"]
+    expose:
+      - "8080"
+      - "9000"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && echo -e 'GET /auth/health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 25
+      start_period: 30s
+
+  workspace-image:
+    image: ${SIMULATED_WORKSPACE_IMAGE:-campus-gpu-lab/workspace-cpu:latest}
+    build:
+      context: ./workspaces/cpu-sim
+      dockerfile: Dockerfile
+    entrypoint: []
+    command: ["/bin/sh", "-c", "exit 0"]
+    restart: "no"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-campus_pg_admin}:${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_APP_DB:-campus_gpu_lab}
+      GPU_MODE: ${GPU_MODE:-SIMULATED}
+      LAB_HOST_LABEL: ${LAB_HOST_LABEL:-campus-gpu-node-01}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080/auth
+      KEYCLOAK_PUBLIC_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}/auth
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-campus-gpu-lab}
+      KEYCLOAK_SPA_CLIENT_ID: ${KEYCLOAK_SPA_CLIENT_ID:-campus-web}
+      KEYCLOAK_BACKEND_CLIENT_ID: ${KEYCLOAK_BACKEND_CLIENT_ID:-campus-backend}
+      KEYCLOAK_BACKEND_CLIENT_SECRET: ${KEYCLOAK_BACKEND_CLIENT_SECRET:-CHANGE_ME_BACKEND_OIDC_SECRET}
+      JUPYTERHUB_INTERNAL_URL: http://jupyterhub:8000
+      JUPYTERHUB_SERVICE_API_TOKEN: ${JUPYTERHUB_SERVICE_API_TOKEN:-CHANGE_ME_64_HEX_JH_API_TOKEN}
+      INTERNAL_LAUNCHER_SECRET: ${INTERNAL_LAUNCHER_SECRET:-CHANGE_ME_64_HEX_LAUNCHER_SECRET}
+      SIMULATED_WORKSPACE_IMAGE: ${SIMULATED_WORKSPACE_IMAGE:-campus-gpu-lab/workspace-cpu:latest}
+      SPARK_WORKSPACE_IMAGE: ${SPARK_WORKSPACE_IMAGE:-campus-gpu-lab/workspace-spark:latest}
+      B200_WORKSPACE_IMAGE: ${B200_WORKSPACE_IMAGE:-campus-gpu-lab/workspace-b200:latest}
+      RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-15}
+      SESSION_STARTUP_TIMEOUT_SECONDS: ${SESSION_STARTUP_TIMEOUT_SECONDS:-120}
+      DEFAULT_ASSIGNMENT_HOURS: ${DEFAULT_ASSIGNMENT_HOURS:-4}
+    expose:
+      - "8000"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health').read()\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  jupyterhub:
+    build:
+      context: ./jupyterhub
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      workspace-image:
+        condition: service_completed_successfully
+    environment:
+      JUPYTERHUB_DB_URL: postgresql+psycopg2://${POSTGRES_USER:-campus_pg_admin}:${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_JUPYTERHUB_DB:-jupyterhub}
+      JUPYTERHUB_CRYPT_KEY: ${JUPYTERHUB_CRYPT_KEY:-CHANGE_ME_64_HEX_CRYPT_KEY}
+      JUPYTERHUB_SERVICE_API_TOKEN: ${JUPYTERHUB_SERVICE_API_TOKEN:-CHANGE_ME_64_HEX_JH_API_TOKEN}
+      INTERNAL_LAUNCHER_SECRET: ${INTERNAL_LAUNCHER_SECRET:-CHANGE_ME_64_HEX_LAUNCHER_SECRET}
+      BACKEND_INTERNAL_URL: http://backend:8000
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080/auth
+      KEYCLOAK_PUBLIC_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}/auth
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-campus-gpu-lab}
+      KEYCLOAK_JUPYTERHUB_CLIENT_ID: ${KEYCLOAK_JUPYTERHUB_CLIENT_ID:-jupyterhub}
+      KEYCLOAK_JUPYTERHUB_CLIENT_SECRET: ${KEYCLOAK_JUPYTERHUB_CLIENT_SECRET:-CHANGE_ME_JH_OIDC_SECRET}
+      DOCKER_NETWORK_NAME: ${DOCKER_NETWORK_NAME:-campus-gpu-lab_internal}
+      GPU_MODE: ${GPU_MODE:-SIMULATED}
+      SIMULATED_WORKSPACE_IMAGE: ${SIMULATED_WORKSPACE_IMAGE:-campus-gpu-lab/workspace-cpu:latest}
+      SPARK_WORKSPACE_IMAGE: ${SPARK_WORKSPACE_IMAGE:-campus-gpu-lab/workspace-spark:latest}
+      B200_WORKSPACE_IMAGE: ${B200_WORKSPACE_IMAGE:-campus-gpu-lab/workspace-b200:latest}
+    volumes:
+      # Only JupyterHub has Docker socket access to spawn student workspace containers.
+      # Student containers never receive the Docker socket or host mounts.
+      - /var/run/docker.sock:/var/run/docker.sock
+    expose:
+      - "8000"
+    networks:
+      - internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_KEYCLOAK_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}/auth
+        VITE_KEYCLOAK_REALM: ${KEYCLOAK_REALM:-campus-gpu-lab}
+        VITE_KEYCLOAK_CLIENT_ID: ${KEYCLOAK_SPA_CLIENT_ID:-campus-web}
+    restart: unless-stopped
+    expose:
+      - "80"
+    networks:
+      - internal
+
+  proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      frontend:
+        condition: service_started
+      backend:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      jupyterhub:
+        condition: service_started
+    ports:
+      - "${APP_PORT:-8080}:80"
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - internal

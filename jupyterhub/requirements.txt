@@ -1,0 +1,5 @@
+dockerspawner==14.0.0
+oauthenticator==17.2.0
+psycopg2-binary==2.9.10
+httpx==0.28.1
+docker==7.1.0
