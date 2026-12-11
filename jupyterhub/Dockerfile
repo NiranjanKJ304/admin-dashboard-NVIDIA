@@ -1,5 +1,6 @@
 FROM quay.io/jupyterhub/jupyterhub:5.2.1
 
+ENV PYTHONPATH=/srv/jupyterhub
 WORKDIR /srv/jupyterhub
 
 COPY requirements.txt .

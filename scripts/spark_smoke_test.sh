@@ -32,6 +32,7 @@ if ! docker image inspect "${IMAGE_NAME}" >/dev/null 2>&1; then
 fi
 
 docker run --rm \
+  --entrypoint "" \
   --user 1000:100 \
   --cap-drop=ALL \
   --security-opt=no-new-privileges:true \
