@@ -43,6 +43,7 @@ c.GenericOAuthenticator.username_claim = "preferred_username"
 c.GenericOAuthenticator.scope = ["openid", "profile", "email"]
 c.GenericOAuthenticator.enable_auth_state = True
 c.GenericOAuthenticator.manage_groups = True
+c.GenericOAuthenticator.refresh_pre_spawn = False
 c.GenericOAuthenticator.auth_state_groups_key = "oauth_user.roles"
 c.GenericOAuthenticator.allowed_groups = ["student"]
 c.GenericOAuthenticator.logout_redirect_url = f"{PUBLIC_BASE_URL}/"
@@ -56,8 +57,8 @@ c.DockerSpawner.cmd = ["jupyterhub-singleuser"]
 c.Spawner.default_url = "/lab"
 c.Spawner.start_timeout = 120
 c.Spawner.http_timeout = 60
-# Never allow arbitrary user options form
-c.Spawner.options_form = None
+# Never allow arbitrary user options form (empty string disables options form in JupyterHub 5)
+c.Spawner.options_form = ""
 
 # FastAPI service token for starting/stopping student workspaces (no cross-user server access for students)
 c.JupyterHub.services = [

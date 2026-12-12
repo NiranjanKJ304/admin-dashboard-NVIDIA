@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CampusApiClient } from "../api/client";
+import { sha256BytesFallback, sha256Challenge } from "../auth/oidc";
 import { AdminDashboard } from "../components/AdminDashboard";
 import { ModeBanner } from "../components/ModeBanner";
 import { StudentDashboard } from "../components/StudentDashboard";
@@ -146,5 +147,21 @@ describe("Campus GPU Lab UI", () => {
       expect(screen.getByText("1/7 SMs (1g)")).toBeInTheDocument();
       expect(screen.getByText("23 GB")).toBeInTheDocument();
     });
+  });
+
+  it("computes identical RFC 7636 PKCE S256 challenge with or without crypto.subtle", async () => {
+    const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    const expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+    expect(await sha256Challenge(verifier)).toBe(expected);
+
+    const originalCrypto = globalThis.crypto;
+    vi.stubGlobal("crypto", { getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) });
+    try {
+      expect(await sha256Challenge(verifier)).toBe(expected);
+      expect(sha256BytesFallback(new Uint8Array(0))[0]).toBe(0xe3);
+    } finally {
+      vi.stubGlobal("crypto", originalCrypto);
+    }
   });
 });
